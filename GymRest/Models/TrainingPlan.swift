@@ -64,6 +64,30 @@ struct ExerciseSpec: Codable, Identifiable, Equatable, Sendable {
         prescription = try c.decodeIfPresent(SetValues.self, forKey: .prescription)
     }
     func rest(afterSet set: Int) -> Int { restOverrides[set] ?? restSeconds }
+    func applying(_ selection: ExerciseAlternative, replaceMain: Bool) throws -> Self {
+        func matches(_ name: String, _ id: String?) -> Bool {
+            if let id, id == selection.catalogID { return true }
+            return ExerciseCatalog.normalizedName(name) == ExerciseCatalog.normalizedName(selection.name)
+        }
+        guard !matches(name, catalogID) else { throw ArchiveFailure.invalid("这个动作已是主动作。") }
+        var revised = self
+        if replaceMain {
+            revised.name = selection.name
+            revised.catalogID = selection.catalogID
+            revised.prescription = selection.prescription
+            revised.restSeconds = selection.restSeconds
+            revised.restOverrides = selection.restOverrides
+            revised.alternatives.removeAll { matches($0.name, $0.catalogID) }
+        } else {
+            guard !alternatives.contains(where: { matches($0.name, $0.catalogID) }) else {
+                throw ArchiveFailure.invalid("这个动作已在替代列表中。")
+            }
+            revised.alternatives.append(selection)
+        }
+        try revised.validate()
+        return revised
+    }
+
     func profileKey(for values: SetValues) -> String {
         // Encoding an array avoids delimiter collisions in user-entered equipment names.
         var parts = [catalogID ?? ("custom:" + ExerciseNames.canonical(name, catalogID: nil)), values.kind.rawValue, values.unit.rawValue, values.equipmentNote]

@@ -84,11 +84,11 @@ struct TrainingSession: Codable, Equatable, Sendable {
         }
     }
     var isTransitionRest: Bool {
-        (phase == .resting || phase == .paused) && completed[index] == current.sets && index + 1 < exercises.count
+        (phase == .resting || phase == .paused) && completed[index] == current.sets && nextExerciseIndex != nil
     }
     func restDuration(afterSet set: Int) -> Int? {
         if set < current.sets { return current.rest(afterSet: set) }
-        if index + 1 < exercises.count, let seconds = current.transitionRestSeconds {
+        if nextExerciseIndex != nil, let seconds = current.transitionRestSeconds {
             return seconds > 0 ? seconds : nil
         }
         return current.restAfterLastSet ? current.rest(afterSet: set) : nil
@@ -96,23 +96,30 @@ struct TrainingSession: Codable, Equatable, Sendable {
     var restContext: RestContext {
         let next: String
         if completed[index] < current.sets { next = "下一组：第 \(completed[index] + 1) / \(current.sets) 组" }
-        else if index + 1 < exercises.count { next = "下一动作：" + exercises[index + 1].name }
+        else if let nextExerciseIndex { next = "下一动作：" + exercises[nextExerciseIndex].name }
         else { next = "本次训练即将完成" }
         return RestContext(planName: planName, exerciseName: current.name, completedSet: completed[index], totalSets: current.sets, nextStep: next,
                            kind: isTransitionRest ? "transition" : "set")
     }
     var totalSets: Int { exercises.reduce(0) { $0 + $1.sets } }
     var completedSets: Int { completed.reduce(0, +) }
-    var nextName: String { index + 1 < exercises.count ? exercises[index + 1].name : "最后一个动作" }
+    var nextExerciseIndex: Int? {
+        exercises.indices.dropFirst(index + 1).first { completed[$0] < exercises[$0].sets }
+            ?? exercises.indices.prefix(index).first { completed[$0] < exercises[$0].sets }
+    }
+    var nextName: String { nextExerciseIndex.map { exercises[$0].name } ?? "无其他待做动作" }
     func secondsLeft(at now: Date) -> TimeInterval {
         if phase == .paused { return max(0, remaining) }
         return max(0, restEnd?.timeIntervalSince(now) ?? 0)
     }
-    mutating func advanceAfterSet() {
+    mutating func clearTimersForMove() {
         timerID = nil; restEnd = nil; remaining = 0; reminderRegistered = false
-        completedSides = nil; effortTimer = nil
+        completedSides = nil; effortTimer = nil; originalRest = 0
+    }
+    mutating func advanceAfterSet() {
+        clearTimersForMove()
         if completed[index] >= current.sets {
-            if index + 1 < exercises.count { index += 1; phase = .training }
+            if let nextExerciseIndex { index = nextExerciseIndex; phase = .training }
             else { phase = .completed }
         } else { phase = .training }
     }

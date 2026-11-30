@@ -195,6 +195,7 @@ struct DayDetailView: View {
                         HStack { if starting { ProgressView() }; Text(starting ? "正在开始…" : "开始训练").font(.headline) }
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }.buttonStyle(.borderedProminent).disabled(starting || controller.busy || controller.recoveryIssue != nil)
+                    .popover(isPresented: $confirmingWatch, arrowEdge: nil) { watchStartConfirmation }
                 } else if exercises != nil {
                     NavigationLink { PlanEditor(plan: day, controller: controller) } label: {
                         Label("添加训练动作", systemImage: "plus").frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -202,17 +203,30 @@ struct DayDetailView: View {
                 }
             }.padding().background(.regularMaterial)
         }
-        .confirmationDialog("开始前确认手表运动", isPresented: $confirmingWatch, titleVisibility: .visible) {
-            Button("已确认手表运动，开始训练") { beginTraining() }
-            Button("暂不开启手表运动，继续训练") { beginTraining() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("请先在手表“体能训练”中开启合适的运动。健康数据只能辅助提示近期活动，不能确认运动模式已开启；未读取到数据也可继续训练。")
-        }
         .alert("无法开始训练", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("知道了") { error = nil }
         } message: { Text(error ?? "") }
     }
+    private var watchStartConfirmation: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("开始前确认手表运动").font(.headline)
+            Text("请在手表的“体能训练”中开启合适的运动。近期健康数据仅供参考。")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Button("已开启，开始训练") {
+                confirmingWatch = false
+                beginTraining()
+            }.buttonStyle(.borderedProminent)
+            Button("暂不开启，继续训练") {
+                confirmingWatch = false
+                beginTraining()
+            }
+            Button("取消", role: .cancel) { confirmingWatch = false }
+        }
+        .padding(16)
+        .frame(idealWidth: 288, maxWidth: 320, alignment: .leading)
+        .presentationCompactAdaptation(.popover)
+    }
+
     private func beginTraining() {
         guard !starting else { return }; starting = true
         Task {

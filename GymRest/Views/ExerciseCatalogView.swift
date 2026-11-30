@@ -24,8 +24,19 @@ struct ExerciseCatalogView: View {
                 }
                 Section("\(filtered(catalog).count) 个动作") {
                     ForEach(filtered(catalog)) { item in
-                        NavigationLink { CatalogExerciseDetail(item: item, catalog: catalog, choose: choose) } label: {
-                            CatalogExerciseRow(item: item)
+                        HStack {
+                            NavigationLink { CatalogExerciseDetail(item: item, catalog: catalog, choose: choose) } label: {
+                                CatalogExerciseRow(item: item)
+                            }
+                            if let choose {
+                                Button { choose(item, catalog) } label: {
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.title2)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("选择" + item.name)
+                            }
                         }
                     }
                 }
@@ -36,7 +47,7 @@ struct ExerciseCatalogView: View {
                 Button("重新载入") { load() }
             } else { ProgressView("载入动作目录…") }
         }
-        .navigationTitle("动作库")
+        .navigationTitle(choose == nil ? "动作库" : "选择动作")
         .searchable(text: $search, prompt: "搜索中文或英文动作")
         .task { if catalog == nil { load() } }
     }

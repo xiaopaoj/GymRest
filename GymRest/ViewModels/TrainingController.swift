@@ -43,9 +43,9 @@ import Observation
             self.error = message + "\n" + error.localizedDescription
         }
     }
-    private func persist() throws {
+    private func persist(planUpdate: (plan: TrainingPlan, exercises: [ExerciseSpec])? = nil) throws {
         session?.interactionID = UUID()
-        do { try store.save(session, at: now()) }
+        do { try store.save(session, at: now(), planUpdate: planUpdate) }
         catch {
             let failure = error
             do { session = try store.load() }
@@ -362,24 +362,61 @@ import Observation
             session = value; try persist()
         }
     }
-    func navigate(previous: Bool) async {
+    func moveToExercise(_ id: UUID, interactionID: UUID?) async {
         await perform {
-            guard var value = session, value.phase != .completed else { return }
+            guard var value = session, value.phase != .completed, value.interactionID == interactionID,
+                  let target = value.exercises.firstIndex(where: { $0.id == id }),
+                  target != value.index, value.completed[target] < value.exercises[target].sets else {
+                throw ArchiveFailure.invalid("训练进度已变化，请重新选择待做动作。")
+            }
             try await cancelReminder()
-            value.timerID = nil; value.restEnd = nil; value.remaining = 0; value.reminderRegistered = false
-            value.completedSides = nil; value.effortTimer = nil
-            if previous {
-                value.index = max(0, value.index - 1)
-                value.completed[value.index] = 0
-                value.performedNames?[value.index] = []
-                value.performances?[value.index] = []
-                value.phase = .training
-            } else if value.index + 1 < value.exercises.count {
-                value.index += 1; value.phase = .training
-            } else { value.phase = .completed }
-            session = value; try persist()
+            value.clearTimersForMove()
+            value.index = target
+            value.phase = .training
+            session = value
+            try persist()
         }
     }
+
+    func editCurrentExercise(_ selection: ExerciseAlternative, replaceMain: Bool,
+                             updatePlan: Bool, interactionID: UUID?) async {
+        await perform {
+            guard var value = session, value.phase == .training, value.interactionID == interactionID,
+                  value.sideProgress == 0, value.effortTimer == nil else {
+                throw ArchiveFailure.invalid("请先完成当前组或结束休息，再编辑动作。")
+            }
+            if value.originalExercises == nil { value.originalExercises = value.exercises }
+            let slot = value.index
+            let original = (value.originalExercises ?? value.exercises)[slot]
+            let edited = try original.applying(selection, replaceMain: replaceMain)
+            var planUpdate: (plan: TrainingPlan, exercises: [ExerciseSpec])?
+            if updatePlan {
+                guard let plan = try store.planForTraining(id: value.planID) else {
+                    throw ArchiveFailure.invalid("找不到原训练日，请选择仅修改本次。")
+                }
+                var planExercises = try plan.exercises()
+                guard let position = planExercises.firstIndex(where: { $0.id == original.id }) else {
+                    throw ArchiveFailure.invalid("原计划中的动作已移除，请选择仅修改本次。")
+                }
+                planExercises[position] = try planExercises[position].applying(selection, replaceMain: replaceMain)
+                planUpdate = (plan, planExercises)
+            }
+            value.originalExercises?[slot] = edited
+            if replaceMain {
+                value.exercises[slot] = edited
+                value.preparePerformanceStorage()
+                value.setDrafts?[slot] = try store.suggestedValues(for: edited)
+                if value.setValueOrigins?.count == value.exercises.count {
+                    value.setValueOrigins?[slot] = "新动作的预设或匹配历史"
+                }
+            } else {
+                value.exercises[slot].alternatives = edited.alternatives
+            }
+            session = value
+            try persist(planUpdate: planUpdate)
+        }
+    }
+
     func end() async {
         await perform {
             try await cancelReminder()

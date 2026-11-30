@@ -12,7 +12,13 @@ struct TrainingView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
             : AnyLayout(HStackLayout(spacing: 12))
     }
-    @State private var navigation: String?
+    @State private var confirmingEnd = false
+    private struct SessionRequest: Identifiable {
+        let id = UUID()
+        let session: TrainingSession
+    }
+    @State private var moving: SessionRequest?
+    @State private var editingExercise: SessionRequest?
     private struct AlternativeRequest: Identifiable {
         let id = UUID()
         let exercise: ExerciseSpec
@@ -50,12 +56,13 @@ struct TrainingView: View {
                             if !(session.originalExercises ?? session.exercises)[session.index].alternatives.isEmpty {
                                 Button("切换替代动作", systemImage: "arrow.triangle.swap") { choosingAlternative = AlternativeRequest(exercise: (session.originalExercises ?? session.exercises)[session.index], interactionID: session.interactionID) }
                                     .disabled(session.phase != .training || session.sideProgress > 0 || session.effortTimer != nil)
+                                    .popover(item: $choosingAlternative, arrowEdge: nil) { alternativePicker($0) }
                             }
                             artworkContent(session)
                             DisclosureGroup("动作安排与更多操作") {
                                 VStack(alignment: .leading, spacing: 16) {
                                     exerciseProgress(session)
-                                    navigationControls(session)
+                                    trainingProgressNote
                                 }.padding(.top, 8)
                             }
                         }.padding()
@@ -71,6 +78,7 @@ struct TrainingView: View {
                     await controller.setValues(values, interactionID: request.interactionID)
                     if let message = controller.error { throw NSError(domain: "GymRest.SetValues", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
                 }
+                .presentationDetents([.medium, .large])
             }
             .sheet(item: $ordering) { request in
                 TrainingOrderView(exercises: request.exercises) { values in
@@ -85,25 +93,24 @@ struct TrainingView: View {
             .navigationTitle("当前训练").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("收起") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) { Button("结束", role: .destructive) { navigation = "end" } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("结束", role: .destructive) { confirmingEnd = true }
+                        .popover(isPresented: $confirmingEnd, arrowEdge: nil) { endConfirmation }
+                }
             }
             .disabled(controller.busy)
-            .sheet(item: $choosingAlternative) { request in
-                TrainingAlternativesView(exercise: request.exercise, catalog: catalog) { id in
-                    guard controller.session?.interactionID == request.interactionID else { return false }
-                    await controller.selectAlternative(id, interactionID: request.interactionID)
-                    return controller.error == nil
+            .sheet(item: $editingExercise) { request in
+                let snapshot = request.session
+                TrainingExerciseEditView(exercise: snapshot.current) { selection, replaceMain, updatePlan in
+                    await controller.editCurrentExercise(selection, replaceMain: replaceMain, updatePlan: updatePlan,
+                                                         interactionID: snapshot.interactionID)
+                    let message = controller.error
+                    controller.error = nil
+                    return message
                 }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
-            .confirmationDialog("确认操作", isPresented: Binding(get: { navigation != nil }, set: { if !$0 { navigation = nil } }), presenting: navigation) { action in
-                Button(action == "end" ? "提前结束训练" : action == "previous" ? "返回上一动作并重新计组" : "跳过当前动作", role: .destructive) {
-                    navigation = nil
-                    Task {
-                        if action == "end" { await controller.end(); if controller.error == nil { dismiss() } }
-                        else { await controller.navigate(previous: action == "previous") }
-                    }
-                }
-            } message: { _ in Text("将取消当前系统提醒。跳过的组不会计为已完成；返回上一动作会清零该动作的完成组数。") }
             .alert("训练操作未完成", isPresented: Binding(get: { controller.error != nil }, set: { if !$0 { controller.error = nil } })) {
                 Button("知道了") { controller.error = nil }
             } message: { Text(controller.error ?? "") }
@@ -113,6 +120,63 @@ struct TrainingView: View {
         .onChange(of: controller.session?.phase) { _, _ in updateScreenAwake() }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
+    private var endConfirmation: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("提前结束训练？").font(.headline)
+            Text("已完成的组会保存到训练记录。当前计时和未完成的半组将结束。")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Button("结束并保存", role: .destructive) {
+                confirmingEnd = false
+                Task { await controller.end(); if controller.error == nil { dismiss() } }
+            }.buttonStyle(.borderedProminent)
+            Button("继续训练") { confirmingEnd = false }
+        }
+        .padding(16)
+        .frame(idealWidth: 288, maxWidth: 320, alignment: .leading)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func alternativePicker(_ request: AlternativeRequest) -> some View {
+        TrainingAlternativesView(exercise: request.exercise, catalog: catalog) { id in
+            guard controller.session?.interactionID == request.interactionID else { return false }
+            await controller.selectAlternative(id, interactionID: request.interactionID)
+            return controller.error == nil
+        }
+        .frame(idealWidth: 304, maxWidth: 360, idealHeight: 350)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func movePicker(_ snapshot: TrainingSession) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("选择训练动作").font(.headline)
+                if snapshot.sideProgress > 0 || snapshot.effortTimer != nil {
+                    Text("切换将结束当前计时并清除尚未完成的半组。完整组会保留。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if snapshot.phase != .training {
+                    Text("切换后结束本次休息。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(snapshot.exercises.indices, id: \.self) { index in
+                    let exercise = snapshot.exercises[index]
+                    Button {
+                        moving = nil
+                        Task { await controller.moveToExercise(exercise.id, interactionID: snapshot.interactionID) }
+                    } label: {
+                        LabeledContent(exercise.name, value: index == snapshot.index ? "当前" : "\(snapshot.completed[index])/\(exercise.sets) 组")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(index == snapshot.index || snapshot.completed[index] == exercise.sets)
+                }
+                Button("关闭") { moving = nil }
+            }.padding(16)
+        }
+        .frame(idealWidth: 304, maxWidth: 360, idealHeight: min(350, CGFloat(snapshot.exercises.count) * 52 + 90))
+        .presentationCompactAdaptation(.popover)
+    }
+
     @ViewBuilder
     private func completedContent(_ session: TrainingSession) -> some View {
         VStack(spacing: 24) {
@@ -156,10 +220,23 @@ struct TrainingView: View {
     }
     private func trainingActionBar(_ session: TrainingSession) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            controlLayout {
+                Button("切换动作", systemImage: "arrow.left.arrow.right") { moving = SessionRequest(session: session) }
+                    .disabled(session.nextExerciseIndex == nil)
+                    .popover(item: $moving, arrowEdge: nil) { movePicker($0.session) }
+                Button("编辑动作", systemImage: "pencil") {
+                    if session.phase == .training && session.sideProgress == 0 && session.effortTimer == nil {
+                        editingExercise = SessionRequest(session: session)
+                    } else {
+                        controller.error = "结束休息或完成正在进行的组后，即可编辑当前动作。"
+                    }
+                }
+            }.buttonStyle(.borderless).font(.subheadline)
             Text(session.phase == .training ? "正在训练 · " + session.partTitle : session.phase == .paused ? "休息已暂停" : session.isTransitionRest ? "动作间休息" : "组间休息")
                 .font(.headline)
             if session.phase != .training {
-                Text(session.isTransitionRest ? "接下来：" + session.nextName : "下一组：" + session.current.name)
+                Text(session.completed[session.index] < session.current.sets ? "下一组：" + session.current.name :
+                    session.nextExerciseIndex == nil ? "休息后完成训练" : "接下来：" + session.nextName)
                     .font(.caption).foregroundStyle(.secondary)
             }
             if session.phase == .training {
@@ -249,11 +326,11 @@ struct TrainingView: View {
             .foregroundStyle(.secondary)
         if session.phase == .training {
             if let duration = session.restDuration(afterSet: session.completed[session.index] + 1) {
-                let isTransition = session.completed[session.index] + 1 == session.current.sets && session.index + 1 < session.exercises.count
+                let isTransition = session.completed[session.index] + 1 == session.current.sets && session.nextExerciseIndex != nil
                 Text(isTransition ? "本动作完成后休息 \(duration) 秒，再进入下一动作" : "本组后休息 \(duration) 秒")
                     .font(.subheadline).foregroundStyle(.orange)
             } else {
-                Text(session.index + 1 < session.exercises.count ? "本组后直接进入下一动作" : "本组完成后结束训练")
+                Text(session.nextExerciseIndex != nil ? "本组后直接进入下一动作" : "本组完成后结束训练")
                     .font(.subheadline).foregroundStyle(.orange)
             }
         }
@@ -279,20 +356,14 @@ struct TrainingView: View {
                         .buttonStyle(.bordered).frame(maxWidth: .infinity)
                 }
             }
-            if session.isTransitionRest, let drafts = session.setDrafts, drafts.indices.contains(session.index + 1) {
-                Text("下一动作预设：" + drafts[session.index + 1].summary).font(.subheadline)
+            if session.isTransitionRest, let next = session.nextExerciseIndex, let drafts = session.setDrafts, drafts.indices.contains(next) {
+                Text("下一动作预设：" + drafts[next].summary).font(.subheadline)
             }
             Button("重新开始休息") { Task { await controller.restartRest() } }
         }
     }
 
-    @ViewBuilder
-    private func navigationControls(_ session: TrainingSession) -> some View {
-        controlLayout {
-            Button("上一个动作") { navigation = "previous" }.disabled(session.index == 0)
-            Spacer()
-            Button("跳过当前动作") { navigation = "skip" }
-        }.padding(.top)
+    private var trainingProgressNote: some View {
         Text("组数仅由你手动确认。时间调整只作用于本次休息。")
             .font(.footnote).foregroundStyle(.secondary)
     }

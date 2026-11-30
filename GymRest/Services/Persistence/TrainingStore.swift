@@ -133,8 +133,16 @@ import SwiftData
             try context.save()
         } catch { context.discardPendingChanges(); throw error }
     }
-    func save(_ session: TrainingSession?, at date: Date = Date()) throws {
+    func planForTraining(id: UUID) throws -> TrainingPlan? {
+        var lookup = FetchDescriptor<TrainingPlan>(predicate: #Predicate { $0.id == id })
+        lookup.fetchLimit = 1
+        return try context.fetch(lookup).first
+    }
+    func save(_ session: TrainingSession?, at date: Date = Date(),
+              planUpdate: (plan: TrainingPlan, exercises: [ExerciseSpec])? = nil) throws {
+        let originalData = planUpdate?.plan.exerciseData
         do {
+            if let planUpdate { try planUpdate.plan.setExercises(planUpdate.exercises) }
             let records = try context.fetch(FetchDescriptor<ActiveTraining>())
             if let session, session.phase != .completed {
                 try session.validate()
@@ -146,6 +154,13 @@ import SwiftData
                 for record in records { context.delete(record) }
             }
             try context.save()
-        } catch { context.discardPendingChanges(); throw error }
+        } catch {
+            context.discardPendingChanges()
+            if let planUpdate, let originalData, planUpdate.plan.exerciseData != originalData {
+                planUpdate.plan.exerciseData = originalData
+                context.discardPendingChanges()
+            }
+            throw error
+        }
     }
 }

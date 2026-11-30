@@ -49,11 +49,11 @@ struct PlanEditor: View {
                 }
                 .onDelete { exercises.remove(atOffsets: $0); saveExercises() }
                 .onMove { exercises.move(fromOffsets: $0, toOffset: $1); saveExercises() }
-                Button { choosingCatalog = true } label: { Label("从动作库添加", systemImage: "figure.strengthtraining.traditional") }.disabled(!loaded)
+                Button { choosingCatalog = true } label: { Label("添加动作", systemImage: "plus.circle.fill") }.disabled(!loaded)
                 Button { ordering = true } label: { Label("查看训练顺序建议", systemImage: "arrow.up.arrow.down") }.disabled(!loaded || exercises.count < 2)
                 Button { editing = ExerciseSpec(name: "", sets: controller.preferences.defaultSets, restSeconds: controller.preferences.defaultRest,
                                                transitionRestSeconds: controller.preferences.defaultRest) } label: {
-                    Label("添加动作", systemImage: "plus.circle.fill")
+                    Label("手动创建动作", systemImage: "square.and.pencil")
                 }.disabled(!loaded)
             }
             Section { Text("拖拽调整执行顺序。训练开始后使用计划副本，此处修改将在下次训练生效。")
@@ -79,10 +79,13 @@ struct PlanEditor: View {
         }) {
             NavigationStack {
                 ExerciseCatalogView { item, catalog in
-                    choosingCatalog = false
                     chosenExercise = item.spec(alternatives: Array(catalog.alternatives(to: item).prefix(4)))
+                    choosingCatalog = false
                 }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { choosingCatalog = false } } }
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $ordering) {
             TrainingOrderView(exercises: exercises) { result in
@@ -121,6 +124,7 @@ struct ExerciseEditor: View {
     @State private var transitionSeconds = ""
     @State private var editingPrescription = false
     @State private var editingAlternative: ExerciseAlternative?
+    @State private var addingCatalogAlternative = false
     @State private var error: String?
     let onSave: (ExerciseSpec) throws -> Void
     private let presets = [30, 45, 60, 90, 120, 150, 180, 240, 300]
@@ -169,7 +173,8 @@ struct ExerciseEditor: View {
                             LabeledContent(alternative.name, value: "\(alternative.restSeconds) 秒")
                         }
                     }.onDelete { exercise.alternatives.remove(atOffsets: $0) }
-                    Button("添加替代动作") { editingAlternative = ExerciseAlternative(name: "", restSeconds: exercise.restSeconds) }
+                    Button("从动作库添加替代动作") { addingCatalogAlternative = true }
+                    Button("手动创建替代动作") { editingAlternative = ExerciseAlternative(name: "", restSeconds: exercise.restSeconds) }
                     Text("替代动作共用本动作组数、动作间休息与训练结束后休息开关；组间休息秒数独立。训练时可切换，已完成的组不会丢失。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -215,6 +220,22 @@ struct ExerciseEditor: View {
             } message: { Text(error ?? "") }
             .sheet(isPresented: $editingPrescription) {
                 SetValuesEditor(values: exercise.prescription ?? SetValues(), title: "动作预设 · 计时与两侧") { exercise.prescription = $0 }
+            }
+            .sheet(isPresented: $addingCatalogAlternative) {
+                NavigationStack {
+                    ExerciseCatalogView { item, _ in
+                        let alternative = ExerciseAlternative(name: item.name, restSeconds: item.restSeconds,
+                                                              catalogID: item.id, prescription: item.prescription)
+                        do { exercise = try exercise.applying(alternative, replaceMain: false) }
+                        catch { self.error = error.localizedDescription }
+                        addingCatalogAlternative = false
+                    }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { addingCatalogAlternative = false }
+                    } }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .sheet(item: $editingAlternative) { alternative in
                 AlternativeEditor(alternative: alternative, sets: exercise.sets) { result in

@@ -117,12 +117,54 @@ final class TrainingTests: XCTestCase {
         await f.controller.completeSet()
         let before = f.controller.session
         f.timer.failCancel = true
-        await f.controller.navigate(previous: false)
+        await f.controller.moveToExercise(try XCTUnwrap(before?.exercises[1].id), interactionID: f.controller.session?.interactionID)
         XCTAssertEqual(f.controller.session, before)
         await f.controller.adjust(by: 15)
         XCTAssertEqual(f.timer.starts, 1)
         XCTAssertNotNil(f.controller.error)
     }
+    func testJumpToLastAndReturnToUnfinishedWithoutLosingSets() async throws {
+        let f = try fixture([ExerciseSpec(name: "卧推", sets: 2), ExerciseSpec(name: "飞鸟", sets: 1)])
+        await f.controller.start(plan: f.plan)
+        await f.controller.completeSet()
+        let before = try XCTUnwrap(f.controller.session)
+        await f.controller.moveToExercise(before.exercises[1].id, interactionID: before.interactionID)
+        let switched = try XCTUnwrap(f.store.load())
+        XCTAssertEqual(switched.index, 1)
+        XCTAssertEqual(switched.completed, [1, 0])
+        XCTAssertTrue(f.timer.ids.isEmpty)
+        XCTAssertNil(switched.restDuration(afterSet: 1))
+        f.clock.advance()
+        await f.controller.completeSet()
+        XCTAssertEqual(f.controller.session?.index, 0)
+        XCTAssertEqual(f.controller.session?.completed, [1, 1])
+        f.clock.advance()
+        await f.controller.completeSet()
+        XCTAssertEqual(f.controller.session?.phase, .completed)
+    }
+
+    func testEditingTrainingExercisePersistsOnlyChosenScopeAndKeepsHistory() async throws {
+        let f = try fixture([ExerciseSpec(name: "卧推", sets: 2)])
+        f.store.context.insert(f.plan)
+        try f.store.context.save()
+        await f.controller.start(plan: f.plan)
+        await f.controller.completeSet()
+        await f.controller.skipRest()
+        let selection = ExerciseAlternative(name: "飞鸟", restSeconds: 45)
+        await f.controller.editCurrentExercise(selection, replaceMain: false, updatePlan: false,
+                                               interactionID: f.controller.session?.interactionID)
+        XCTAssertEqual(f.controller.session?.originalExercises?.first?.alternatives.first?.name, "飞鸟")
+        XCTAssertTrue(try f.plan.exercises()[0].alternatives.isEmpty)
+        await f.controller.editCurrentExercise(selection, replaceMain: true, updatePlan: true,
+                                               interactionID: f.controller.session?.interactionID)
+        let active = try XCTUnwrap(f.store.load())
+        XCTAssertEqual(active.current.name, "飞鸟")
+        XCTAssertEqual(active.completed, [1])
+        XCTAssertEqual(active.performances?.first?.first?.exerciseName, "卧推")
+        let saved = try f.store.planForTraining(id: f.plan.id)
+        XCTAssertEqual(try saved?.exercises().first?.name, "飞鸟")
+    }
+
     func testRestoreUsesSystemDeadlineAndNeverRegistersAgain() async throws {
         let f = try fixture([ExerciseSpec(name: "卧推", sets: 2)])
         await f.controller.start(plan: f.plan)
