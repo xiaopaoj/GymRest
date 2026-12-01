@@ -158,7 +158,7 @@ import Observation
         await perform {
             guard session == nil || session?.phase == .completed else { throw TrainingError.activeSession }
             let exercises = try plan.exercises()
-            try await prepare()
+            if !exercises.isEmpty { try await prepare() }
             let oldSession = session
             let oldCompletionSaved = completionSaved
             let oldLastCompletion = lastCompletion
@@ -438,7 +438,9 @@ import Observation
                 exercises.append(exercise)
                 planUpdate = (plan, exercises)
             }
-            value.appendExercise(exercise, draft: try store.suggestedValues(for: exercise))
+            let draft = try store.suggestedValues(for: exercise)
+            if value.exercises.isEmpty { try await prepare() }
+            value.appendExercise(exercise, draft: draft)
             session = value
             try persist(planUpdate: planUpdate)
         }

@@ -136,13 +136,40 @@ import SwiftData
         XCTAssertEqual(controller.session?.timerID, id)
         XCTAssertEqual(timer.starts, 1)
     }
-    func testEmptyDayDoesNotCancelExistingProbeReminder() async throws {
-        let store = try store(); let timer = MockTimerService(); var prepared = false
-        let controller = try TrainingController(store: store, alarm: timer, notification: timer, prepare: { prepared = true })
+    func testBlankDayLeavesProbeUntilFirstExercise() async throws {
+        let store = try store()
+        let timer = MockTimerService()
+        let probeID = UUID()
+        try await timer.start(id: probeID, seconds: 30, context: nil)
+        var preparations = 0
+        let controller = try TrainingController(store: store, alarm: timer, notification: timer, prepare: {
+            try await timer.cancel(id: probeID)
+            preparations += 1
+        })
         let empty = try TrainingPlan(name: "空训练", position: 0)
         await controller.start(plan: empty)
-        XCTAssertFalse(prepared)
-        XCTAssertNil(controller.session)
-        XCTAssertNotNil(controller.error)
+        XCTAssertNil(controller.error)
+        XCTAssertEqual(controller.session?.phase, .idle)
+        XCTAssertEqual(preparations, 0)
+        XCTAssertTrue(timer.ids.contains(probeID))
+
+        let sessionID = try XCTUnwrap(controller.session?.sessionID)
+        timer.failCancel = true
+        do {
+            try await controller.addExercise(ExerciseSpec(name: "卧推", sets: 2), updatePlan: false, sessionID: sessionID)
+            XCTFail("Expected reminder cancellation failure")
+        } catch {
+            XCTAssertEqual(try store.load()?.phase, .idle)
+            XCTAssertEqual(try store.load()?.exercises.count, 0)
+            XCTAssertTrue(timer.ids.contains(probeID))
+        }
+
+        timer.failCancel = false
+        try await controller.addExercise(ExerciseSpec(name: "卧推", sets: 2), updatePlan: false, sessionID: sessionID)
+        try await controller.addExercise(ExerciseSpec(name: "飞鸟", sets: 2), updatePlan: false, sessionID: sessionID)
+        XCTAssertEqual(controller.session?.phase, .training)
+        XCTAssertEqual(try store.load()?.exercises.count, 2)
+        XCTAssertEqual(preparations, 1)
+        XCTAssertFalse(timer.ids.contains(probeID))
     }
 }
