@@ -43,7 +43,7 @@ struct DeviceVerificationView: View {
             }
             if let session = controller.session {
                 Section("当前训练对照") {
-                    Text(session.current.name)
+                    Text(session.currentExerciseName ?? "等待添加动作")
                     LabeledContent("累计已完成", value: "\(session.completedSets)/\(session.totalSets)组")
                     LabeledContent("系统提醒注册", value: session.reminderRegistered ? "已注册" : "未注册或已结束")
                     if let issue = controller.liveActivityIssue { Text(issue).foregroundStyle(.orange) }

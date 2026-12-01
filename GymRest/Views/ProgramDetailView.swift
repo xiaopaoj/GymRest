@@ -162,7 +162,7 @@ struct DayDetailView: View {
                             }
                         }.padding(.vertical, 8)
                     }
-                    if exercises.isEmpty { Text("先添加训练动作，再开始训练。").foregroundStyle(.secondary) }
+                    if exercises.isEmpty { Text("可直接开始空白训练，进入后再添加动作和组数。").foregroundStyle(.secondary) }
                 } else { Text("动作数据无法读取，不能开始训练。请保留数据并反馈。").foregroundStyle(.red) }
             }
         }
@@ -186,20 +186,16 @@ struct DayDetailView: View {
                     Text("请先从计划首页恢复当前训练；历史记录与计划仍可查看。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if exercises?.isEmpty == false {
+                if let exercises {
                     Button {
                         if WatchStartReminder.shouldPrompt(enabled: controller.preferences.watchStartReminder, session: controller.session) {
                             confirmingWatch = true
                         } else { beginTraining() }
                     } label: {
-                        HStack { if starting { ProgressView() }; Text(starting ? "正在开始…" : "开始训练").font(.headline) }
+                        HStack { if starting { ProgressView() }; Text(starting ? "正在开始…" : exercises.isEmpty ? "开始空白训练" : "开始训练").font(.headline) }
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }.buttonStyle(.borderedProminent).disabled(starting || controller.busy || controller.recoveryIssue != nil)
                     .popover(isPresented: $confirmingWatch, arrowEdge: nil) { watchStartConfirmation }
-                } else if exercises != nil {
-                    NavigationLink { PlanEditor(plan: day, controller: controller) } label: {
-                        Label("添加训练动作", systemImage: "plus").frame(maxWidth: .infinity).padding(.vertical, 12)
-                    }.buttonStyle(.borderedProminent)
                 }
             }.padding().background(.regularMaterial)
         }
@@ -237,7 +233,7 @@ struct DayDetailView: View {
                 return
             }
             await controller.start(plan: day)
-            if controller.session?.planID == day.id && controller.session?.phase == .training && controller.error == nil { showingTraining = true }
+            if controller.session?.planID == day.id && controller.session?.phase != .completed && controller.error == nil { showingTraining = true }
             else if controller.error == nil { error = "训练尚未启动，请稍后重试。" }
         }
     }

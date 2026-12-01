@@ -41,6 +41,9 @@ struct ProgramListView: View {
     @AppStorage("lastTrainingDayID") private var lastTrainingDayID = ""
     @AppStorage("favoriteTrainingDayID") private var favoriteTrainingDayID = ""
     @State private var organizing = false
+    @State private var namingBlankPlan = false
+    @State private var blankPlanName = ""
+    @State private var newBlankDay: TrainingPlan?
     @State private var query = ""
     @State private var error: String?
     var body: some View {
@@ -88,7 +91,7 @@ struct ProgramListView: View {
                 }.moveDisabled(!query.isEmpty)
             } header: {
                 HStack { Text("我的计划"); Spacer(); Text("\(primaryPrograms.count) 套") }
-            } footer: { Text("选择计划，再选择当天训练。空训练日进入后可添加动作。") }
+            } footer: { Text("选择计划，再选择当天训练。空训练日可以直接开训，训练时再添加动作。") }
             if !overview.templateIDs.isEmpty {
                 Section {
                     DisclosureGroup("空白计划与模板") {
@@ -123,16 +126,47 @@ struct ProgramListView: View {
             ToolbarItem(placement: .topBarLeading) { EditButton().disabled(programs.isEmpty || !query.isEmpty) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button("新建空白计划", systemImage: "plus.rectangle.on.folder") {
+                        blankPlanName = ""
+                        namingBlankPlan = true
+                    }
                     Button("新建计划", systemImage: "folder.badge.plus") { organizing = true }
                     NavigationLink("训练模板") { TrainingTemplateView() }
                     NavigationLink("导入计划") { PlanTransferView() }
                 } label: { Image(systemName: "plus") }.accessibilityLabel("添加或导入计划")
             }
         }
+        .navigationDestination(isPresented: Binding(get: { newBlankDay != nil }, set: { if !$0 { newBlankDay = nil } })) {
+            if let day = newBlankDay { DayDetailView(day: day, controller: controller, showingTraining: $showingTraining) }
+        }
+        .alert("新建空白计划", isPresented: $namingBlankPlan) {
+            TextField("计划名称", text: $blankPlanName)
+            Button("取消", role: .cancel) {}
+            Button("创建") { createBlankPlan() }
+        }
         .sheet(isPresented: $organizing) { NavigationStack { OrganizeProgramsView() } }
         .alert("保存失败", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("知道了") { error = nil }
         } message: { Text(error ?? "") }
+    }
+    private func createBlankPlan() {
+        let name = blankPlanName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...100).contains(name.count) else {
+            error = "计划名称须为 1–100 字。"
+            return
+        }
+        do {
+            let plan = TrainingProgram(name: name, position: (programs.map(\.position).max() ?? -1) + 1)
+            let day = try TrainingPlan(name: "训练日 1", position: (days.map(\.position).max() ?? -1) + 1)
+            day.programID = plan.id
+            context.insert(plan)
+            context.insert(day)
+            try context.save()
+            newBlankDay = day
+        } catch {
+            context.discardPendingChanges()
+            self.error = error.localizedDescription
+        }
     }
     private var shortcutDays: [TrainingPlan] {
         var result: [TrainingPlan] = []
@@ -215,7 +249,7 @@ private struct CurrentTrainingBar: View {
         case .completed: session.planName
         case .paused: "休息已暂停"
         case .resting: session.isTransitionRest ? "动作间休息" : "组间休息"
-        case .idle: "准备训练"
+        case .idle: "等待添加动作"
         }
     }
     var body: some View {
@@ -223,7 +257,7 @@ private struct CurrentTrainingBar: View {
             HStack(spacing: 12) {
                 Image(systemName: session.phase == .completed ? "checkmark.circle.fill" : "figure.strengthtraining.traditional")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(session.phase == .completed ? "查看训练结果" : session.current.name).font(.headline)
+                    Text(session.phase == .completed ? "查看训练结果" : (session.phase == .idle ? session.planName : session.currentExerciseName ?? session.planName)).font(.headline)
                     Text(summary).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)

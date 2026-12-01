@@ -16,7 +16,7 @@ import Foundation
     }
     private func apply(_ session: TrainingSession?, issue: String?, blocked: Bool) async -> String? {
         let activities = Activity<TrainingActivityAttributes>.activities
-        guard let session, session.phase != .completed, let id = session.sessionID,
+        guard let session, session.phase != .completed, session.phase != .idle, let id = session.sessionID,
               let interactionID = session.interactionID else {
             // A corrupt active snapshot must not leave actionable stale buttons behind.
             if blocked { await Self.reportStorageFailure(); return "请先在 App 中恢复当前训练。" }

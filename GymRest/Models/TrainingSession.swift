@@ -22,6 +22,7 @@ struct TrainingSession: Codable, Equatable, Sendable {
     var index = 0
     var completed: [Int]
     var phase: TrainingPhase = .training
+    var allowsOpenEndedTraining: Bool?
     var timerID: UUID?
     var restEnd: Date?
     var remaining: TimeInterval = 0
@@ -30,22 +31,31 @@ struct TrainingSession: Codable, Equatable, Sendable {
     var reminderRegistered = false
 
     init(planID: UUID, planName: String, exercises: [ExerciseSpec], fallback: Bool) throws {
-        guard !exercises.isEmpty else { throw TrainingError.emptyPlan }
         for exercise in exercises { try exercise.validate() }
         let exercises = ExerciseNames.standardize(exercises)
         self.planID = planID; self.planName = planName; self.exercises = exercises; self.fallback = fallback
         completed = Array(repeating: 0, count: exercises.count)
         originalExercises = exercises
         performedNames = Array(repeating: [], count: exercises.count)
+        if exercises.isEmpty {
+            allowsOpenEndedTraining = true
+            phase = .idle
+        }
     }
     func validate() throws {
-        guard !exercises.isEmpty, exercises.indices.contains(index), completed.count == exercises.count,
+        guard (exercises.isEmpty ? index == 0 && phase == .idle : exercises.indices.contains(index)),
+              completed.count == exercises.count,
               zip(completed, exercises).allSatisfy({ $0.0 >= 0 && $0.0 <= $0.1.sets }),
               remaining.isFinite, remaining >= 0, remaining <= 86400,
-              phase == .training || phase == .resting || phase == .paused,
+              phase == .training || phase == .resting || phase == .paused || phase == .idle,
               phase != .resting || (timerID != nil && restEnd != nil) else { throw TrainingError.invalidSession }
         guard !planName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, planName.count <= 100 else { throw TrainingError.invalidSession }
-        if phase == .training {
+        if phase == .idle {
+            guard allowsOpenEndedTraining == true, completedSets == totalSets, timerID == nil, restEnd == nil,
+                  remaining == 0, !reminderRegistered, effortTimer == nil, sideProgress == 0 else {
+                throw TrainingError.invalidSession
+            }
+        } else if phase == .training {
             guard completed[index] < current.sets, timerID == nil, restEnd == nil, !reminderRegistered else { throw TrainingError.invalidSession }
         } else {
             guard completed[index] > 0, (1...86400).contains(originalRest) else { throw TrainingError.invalidSession }
@@ -60,7 +70,7 @@ struct TrainingSession: Codable, Equatable, Sendable {
             guard setDrafts.count == exercises.count else { throw TrainingError.invalidSession }
             for values in setDrafts { try values.validate() }
         }
-        try validateEffort()
+        if phase != .idle { try validateEffort() }
         if let performances {
             guard performances.count == exercises.count, zip(performances, completed).allSatisfy({ $0.0.count == $0.1 }) else { throw TrainingError.invalidSession }
             for values in performances { for set in values { try set.validate() } }
@@ -71,6 +81,7 @@ struct TrainingSession: Codable, Equatable, Sendable {
         }
     }
     var current: ExerciseSpec { exercises[index] }
+    var currentExerciseName: String? { exercises.indices.contains(index) ? exercises[index].name : nil }
     var currentSetValues: SetValues { ExerciseTiming.resolve(setDrafts?[index] ?? current.prescription ?? SetValues()) }
     mutating func preparePerformanceStorage() {
         if setDrafts == nil { setDrafts = exercises.map { $0.prescription ?? SetValues() } }
@@ -112,6 +123,20 @@ struct TrainingSession: Codable, Equatable, Sendable {
         if phase == .paused { return max(0, remaining) }
         return max(0, restEnd?.timeIntervalSince(now) ?? 0)
     }
+    mutating func appendExercise(_ exercise: ExerciseSpec, draft: SetValues) {
+        preparePerformanceStorage()
+        exercises.append(exercise)
+        originalExercises?.append(exercise)
+        completed.append(0)
+        performedNames?.append([])
+        performances?.append([])
+        setDrafts?.append(draft)
+        setValueOrigins?.append("新动作的预设或匹配历史")
+        if phase == .idle {
+            index = exercises.count - 1
+            phase = .training
+        }
+    }
     mutating func clearTimersForMove() {
         timerID = nil; restEnd = nil; remaining = 0; reminderRegistered = false
         completedSides = nil; effortTimer = nil; originalRest = 0
@@ -120,7 +145,7 @@ struct TrainingSession: Codable, Equatable, Sendable {
         clearTimersForMove()
         if completed[index] >= current.sets {
             if let nextExerciseIndex { index = nextExerciseIndex; phase = .training }
-            else { phase = .completed }
+            else { phase = allowsOpenEndedTraining == true ? .idle : .completed }
         } else { phase = .training }
     }
 }

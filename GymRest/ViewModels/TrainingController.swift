@@ -158,7 +158,6 @@ import Observation
         await perform {
             guard session == nil || session?.phase == .completed else { throw TrainingError.activeSession }
             let exercises = try plan.exercises()
-            guard !exercises.isEmpty else { throw TrainingError.emptyPlan }
             try await prepare()
             let oldSession = session
             let oldCompletionSaved = completionSaved
@@ -322,7 +321,7 @@ import Observation
     func setValues(_ values: SetValues, interactionID: UUID?, origin: String = "本次手动调整") async {
         await perform {
             guard var value = session, value.interactionID == interactionID,
-                  value.phase != .completed, value.sideProgress == 0, value.effortTimer == nil, value.completed[value.index] < value.current.sets else { throw PerformanceError.staleOrder }
+                  value.phase != .completed, value.phase != .idle, value.sideProgress == 0, value.effortTimer == nil, value.completed[value.index] < value.current.sets else { throw PerformanceError.staleOrder }
             try values.validate()
             value.preparePerformanceStorage(); value.setDrafts?[value.index] = values
             if value.setValueOrigins?.count != value.exercises.count { value.setValueOrigins = Array(repeating: "已有训练设置", count: value.exercises.count) }
@@ -331,7 +330,7 @@ import Observation
         }
     }
     var previousSetValues: SetValues? {
-        guard let value = session else { return nil }
+        guard let value = session, value.phase != .idle else { return nil }
         let key = value.current.profileKey(for: value.currentSetValues)
         return value.performances?[value.index].last(where: { $0.profileKey.map(ExerciseNames.canonicalProfileKey) == key })?.values
     }
@@ -417,12 +416,49 @@ import Observation
         }
     }
 
+    func addExercise(_ exercise: ExerciseSpec, updatePlan: Bool, sessionID: UUID?) async throws {
+        await perform {
+            // Appending does not target the current slot. Rest can expire while the picker is open.
+            guard var value = session, value.phase != .completed, let sessionID, value.sessionID == sessionID else {
+                throw ArchiveFailure.invalid("训练进度已变化，请重新打开添加动作。")
+            }
+            try exercise.validate()
+            guard !value.exercises.contains(where: { $0.id == exercise.id }) else {
+                throw ArchiveFailure.invalid("动作已添加。")
+            }
+            var planUpdate: (plan: TrainingPlan, exercises: [ExerciseSpec])?
+            if updatePlan {
+                guard let plan = try store.planForTraining(id: value.planID) else {
+                    throw ArchiveFailure.invalid("找不到原训练日，请关闭“同时更新原计划”后重试。")
+                }
+                var exercises = try plan.exercises()
+                guard !exercises.contains(where: { $0.id == exercise.id }) else {
+                    throw ArchiveFailure.invalid("原计划已包含该动作项目。")
+                }
+                exercises.append(exercise)
+                planUpdate = (plan, exercises)
+            }
+            value.appendExercise(exercise, draft: try store.suggestedValues(for: exercise))
+            session = value
+            try persist(planUpdate: planUpdate)
+        }
+        if let error {
+            self.error = nil
+            throw ArchiveFailure.invalid(error)
+        }
+    }
+
     func end() async {
         await perform {
             try await cancelReminder()
             // Only clear memory after persistent deletion succeeds.
-            if completionSaved { try store.save(nil) }
-            else { try store.finish(session, at: now()) }
+            if completionSaved || (session?.allowsOpenEndedTraining == true && session?.completedSets == 0) {
+                try store.save(nil)
+            } else {
+                var result = session
+                if result?.phase == .idle { result?.phase = .completed }
+                try store.finish(result, at: now())
+            }
             session = nil; completionSaved = false
         }
     }

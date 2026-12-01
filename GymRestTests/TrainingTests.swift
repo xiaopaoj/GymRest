@@ -34,12 +34,76 @@ final class TrainingTests: XCTestCase {
         _ = try TrainingStore(container: context.container)
         XCTAssertTrue(try context.fetch(FetchDescriptor<TrainingPlan>()).isEmpty)
     }
-    func testEmptyPlanCannotStart() async throws {
+    func testEmptyTrainingRestoresAndEndsWithoutAnEmptyRecord() async throws {
         let f = try fixture([])
         await f.controller.start(plan: f.plan)
-        XCTAssertNil(f.controller.session)
-        XCTAssertNotNil(f.controller.error)
+        XCTAssertNil(f.controller.error)
+        let empty = try XCTUnwrap(f.store.load())
+        XCTAssertEqual(empty.phase, .idle)
+        XCTAssertTrue(empty.exercises.isEmpty)
+        let restored = try TrainingController(store: f.store, alarm: f.timer, notification: f.timer)
+        XCTAssertEqual(restored.session, empty)
+        await restored.handleQuickAction(.completeSet, interactionID: try XCTUnwrap(empty.interactionID).uuidString)
+        XCTAssertEqual(restored.session?.completedSets, 0)
+        await restored.end()
+        XCTAssertNil(try f.store.load())
+        XCTAssertTrue(try f.store.context.fetch(FetchDescriptor<TrainingRecord>()).isEmpty)
     }
+
+    func testBlankTrainingCanKeepAddingAfterLastSetAndChoosePlanScope() async throws {
+        let f = try fixture([])
+        f.store.context.insert(f.plan)
+        try f.store.context.save()
+        await f.controller.start(plan: f.plan)
+        let first = ExerciseSpec(name: "卧推", sets: 1)
+        let second = ExerciseSpec(name: "飞鸟", sets: 2)
+        let sessionID = f.controller.session?.sessionID
+        try await f.controller.addExercise(first, updatePlan: false, sessionID: sessionID)
+        XCTAssertTrue(try f.plan.exercises().isEmpty)
+        await f.controller.completeSet()
+        XCTAssertEqual(try f.store.load()?.phase, .idle)
+        XCTAssertEqual(f.controller.session?.performances?.first?.first?.exerciseName, first.name)
+        do {
+            try await f.controller.addExercise(second, updatePlan: true, sessionID: UUID())
+            XCTFail("Expected stale session to reject append")
+        } catch {
+            XCTAssertTrue(try f.plan.exercises().isEmpty)
+        }
+        try await f.controller.addExercise(second, updatePlan: true, sessionID: sessionID)
+        let active = try XCTUnwrap(f.store.load())
+        XCTAssertEqual(active.current.name, second.name)
+        XCTAssertEqual(active.current.sets, 2)
+        XCTAssertEqual(active.completed, [1, 0])
+        XCTAssertEqual(try f.plan.exercises().map(\.id), [second.id])
+        f.clock.advance()
+        await f.controller.completeSet()
+        await f.controller.skipRest()
+        f.clock.advance()
+        await f.controller.completeSet()
+        XCTAssertEqual(try f.store.load()?.phase, .idle)
+        await f.controller.end()
+        let records = try f.store.context.fetch(FetchDescriptor<TrainingRecord>())
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.finished, true)
+        XCTAssertEqual(try records.first?.completed(), [1, 2])
+    }
+
+    func testAddingDuringRestKeepsReminderAndCurrentProgress() async throws {
+        let f = try fixture([ExerciseSpec(name: "卧推", sets: 2)])
+        await f.controller.start(plan: f.plan)
+        await f.controller.completeSet()
+        let before = try XCTUnwrap(f.controller.session)
+        try await f.controller.addExercise(ExerciseSpec(name: "飞鸟", sets: 3), updatePlan: false,
+                                           sessionID: before.sessionID)
+        let after = try XCTUnwrap(f.store.load())
+        XCTAssertEqual(after.phase, .resting)
+        XCTAssertEqual(after.timerID, before.timerID)
+        XCTAssertEqual(after.index, 0)
+        XCTAssertEqual(after.completed, [1, 0])
+        XCTAssertEqual(after.nextName, "飞鸟")
+        XCTAssertEqual(f.timer.starts, 1)
+    }
+
     func testIndependentRestAndNoAutomaticSets() async throws {
         let f = try fixture([ExerciseSpec(name: "卧推", sets: 2, restSeconds: 45), ExerciseSpec(name: "飞鸟", sets: 2, restSeconds: 120)])
         await f.controller.start(plan: f.plan)

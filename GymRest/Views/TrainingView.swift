@@ -18,6 +18,7 @@ struct TrainingView: View {
         let session: TrainingSession
     }
     @State private var moving: SessionRequest?
+    @State private var addingExercise: SessionRequest?
     @State private var editingExercise: SessionRequest?
     private struct AlternativeRequest: Identifiable {
         let id = UUID()
@@ -46,6 +47,8 @@ struct TrainingView: View {
                 if let session = controller.session {
                     if session.phase == .completed {
                         completedContent(session)
+                    } else if session.phase == .idle {
+                        openTrainingContent(session)
                     } else {
                         VStack(alignment: .leading, spacing: 24) {
                             sessionHeader(session)
@@ -71,7 +74,7 @@ struct TrainingView: View {
                 if let error = controller.error { Text(error).foregroundStyle(.red).textSelection(.enabled).padding() }
             }
             .safeAreaInset(edge: .bottom) {
-                if let session = controller.session, session.phase != .completed { trainingActionBar(session) }
+                if let session = controller.session, session.phase != .completed, session.phase != .idle { trainingActionBar(session) }
             }
             .sheet(item: $editingValues) { request in
                 SetValuesEditor(values: request.values) { values in
@@ -94,11 +97,23 @@ struct TrainingView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("收起") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
+                    if let session = controller.session, session.phase != .completed, session.phase != .idle {
+                        Button("添加动作", systemImage: "plus") { addingExercise = SessionRequest(session: session) }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("结束", role: .destructive) { confirmingEnd = true }
                         .popover(isPresented: $confirmingEnd, arrowEdge: nil) { endConfirmation }
                 }
             }
             .disabled(controller.busy)
+            .sheet(item: $addingExercise) { request in
+                TrainingExerciseAddView(defaultSets: controller.preferences.defaultSets,
+                                        defaultRest: controller.preferences.defaultRest,
+                                        updatePlan: request.session.allowsOpenEndedTraining == true) { exercise, updatePlan in
+                    try await controller.addExercise(exercise, updatePlan: updatePlan, sessionID: request.session.sessionID)
+                }
+            }
             .sheet(item: $editingExercise) { request in
                 let snapshot = request.session
                 TrainingExerciseEditView(exercise: snapshot.current) { selection, replaceMain, updatePlan in
@@ -120,12 +135,30 @@ struct TrainingView: View {
         .onChange(of: controller.session?.phase) { _, _ in updateScreenAwake() }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
+    private func openTrainingContent(_ session: TrainingSession) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(session.planName).font(.subheadline).foregroundStyle(.secondary)
+            Text(session.exercises.isEmpty ? "添加第一个动作" : "已完成 \(session.completedSets) 组")
+                .font(.largeTitle.bold())
+            Button("添加动作", systemImage: "plus") { addingExercise = SessionRequest(session: session) }
+                .buttonStyle(.borderedProminent)
+            if !session.exercises.isEmpty {
+                Button("结束并保存") {
+                    Task { await controller.end(); if controller.error == nil { dismiss() } }
+                }.buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+    }
+
     private var endConfirmation: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("提前结束训练？").font(.headline)
-            Text("已完成的组会保存到训练记录。当前计时和未完成的半组将结束。")
+            let savesRecord = controller.session?.allowsOpenEndedTraining != true || (controller.session?.completedSets ?? 0) > 0
+            Text(savesRecord ? "已完成的组会保存到训练记录。当前计时和未完成的半组将结束。" : "完成至少一组后才会保存训练记录。")
                 .font(.subheadline).foregroundStyle(.secondary)
-            Button("结束并保存", role: .destructive) {
+            Button(savesRecord ? "结束并保存" : "结束训练", role: .destructive) {
                 confirmingEnd = false
                 Task { await controller.end(); if controller.error == nil { dismiss() } }
             }.buttonStyle(.borderedProminent)
